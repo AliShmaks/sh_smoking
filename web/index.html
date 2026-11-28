@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;background:transparent;font-family:'Segoe UI',Arial,sans-serif;overflow:hidden}
+  #panel{
+    position:fixed;
+    right:2.2vw;
+    bottom:3.2vh;
+    width:248px;
+    min-width:0;
+    padding:10px 12px 9px;
+    background:linear-gradient(145deg,rgba(10,20,36,.94),rgba(7,12,24,.91));
+    border:1px solid rgba(91,160,220,.28);
+    border-radius:9px;
+    color:#eaf3ff;
+    display:none;
+    box-shadow:0 8px 24px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.055);
+    backdrop-filter:blur(8px);
+  }
+  #title{display:flex;justify-content:space-between;align-items:center;font-size:10px;font-weight:700;margin-bottom:7px;letter-spacing:1px;color:#d9eaff}
+  #pct{font-size:11px;font-weight:700;color:#8fcaff;font-variant-numeric:tabular-nums}
+  #bar{height:10px;background:rgba(190,215,245,.13);border:1px solid rgba(190,215,245,.10);border-radius:5px;overflow:hidden}
+  #fill{height:100%;width:100%;background:#8bc34a;transition:width .15s linear;border-radius:4px;box-shadow:0 0 8px rgba(90,180,255,.2)}
+  #state{font-size:10px;line-height:1.35;margin:7px 0 6px;color:#aebfd4;min-height:13px}
+  #keys{display:flex;flex-wrap:wrap;gap:5px 9px;font-size:9px;line-height:1.4;color:#b7c8dc}
+  #keys span{white-space:nowrap}
+  kbd{display:inline-block;background:rgba(80,135,190,.18);border:1px solid rgba(112,175,235,.28);border-radius:4px;padding:1px 4px;color:#eaf5ff;margin-right:3px;font-size:9px;font-weight:700}
+</style>
+</head>
+<body>
+<div id="panel">
+  <div id="title"><span id="name">CIGARETTE</span><span id="pct">100%</span></div>
+  <div id="bar"><div id="fill"></div></div>
+  <div id="state"></div>
+  <div id="keys"></div>
+</div>
+<script>
+const panel=document.getElementById('panel'),fill=document.getElementById('fill'),
+      pct=document.getElementById('pct'),state=document.getElementById('state'),keys=document.getElementById('keys'),
+      nameEl=document.getElementById('name');
+window.addEventListener('message',e=>{
+  const d=e.data;
+  if(d.action==='show'){
+    const k=d.keys||{};
+    nameEl.textContent=d.title||'CIGARETTE';
+    if(d.hints){keys.innerHTML=d.hints.map(h=>`<span><kbd>${h.key}</kbd>${h.label}</span>`).join('');panel.style.display='block';return;}
+    keys.innerHTML=`<span><kbd>${k.Light}</kbd>Light</span>`+
+      `<span><kbd>${k.Fast}</kbd>Puff</span><span><kbd>${k.Position}</kbd>Hand / Mouth</span><span><kbd>${k.Give}</kbd>Give</span><span><kbd>${k.Throw}</kbd>Put out</span>`;
+    panel.style.display='block';
+  }
+  if(d.action==='update'){
+    const r=Math.max(0,Math.min(100,d.remaining));
+    fill.style.width=r+'%';
+    pct.textContent=Math.round(r)+'%';
+    fill.style.background=r<25?'#d9534f':(r<50?'#e8a33d':'#8bc34a');
+    if(d.stateText){state.textContent=d.stateText;return;}
+    state.textContent=d.giving?('Press ['+d.confirmKey+'] to give  -  ['+d.cancelKey+'] to cancel'):(d.lit?'Lit':'Not lit - press ['+(d.lightKey||'E')+'] to light');
+  }
+  if(d.action==='hide'){panel.style.display='none';}
+});
+</script>
+</body>
+</html>
