@@ -143,3 +143,14 @@ See [LICENSE](LICENSE). Free to use on your own server; do not resell or re-uplo
 ## Credits
 
 Made by **Shararah Scripts**.
+
+## Cigarette packs (Config.Cigarette.PackMode)
+With `PackMode = true` a pack (marlboro, cedars, winston, davidoff) is no longer opened into 20 loose `cigs`.
+The pack stays ONE item that remembers its cigarettes (metadata `cigs`, 20 = `amountReturned`). Use it: pack out of the pocket,
+up to the mouth, one cigarette in the mouth, pack back into the pocket. Press E to light (lighter needed). The cigarette is taken
+out of the pack when lit; the empty pack is removed. Timings: `Sequences.PackDraw` / `Sequences.LightMouth` in shared/config.lua.
+qb-inventory: the pack items must be `unique = true` (already set in items/qb_core.lua). Set `PackMode = false` for the old behaviour.
+
+## Fit tools for packs
+- `/packfit [item] [phase]` - pack in the hand (hand frozen at the mouth). Arrows move, Q/E up/down, 1/2/3 + mouse wheel rotate, SHIFT = fine, ENTER prints `hold = {...}` for the pack in Config.Consumables.
+- `/lightfit` - after using a pack (cigarette in the mouth, not lit): fit the cigarette position ONLY for the lighting moment. ENTER prints `MouthLight = {...}` for Config.Cigarette.

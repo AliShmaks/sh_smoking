@@ -93,7 +93,7 @@ end
 
 local function playClip(ped, c, speed)
     if not loadDict(c.dict) then return end
-    TaskPlayAnim(ped, c.dict, c.clip, 6.0, -6.0, -1, c.flag or 48, 0.0, false, false, false)
+    TaskPlayAnim(ped, c.dict, c.clip, c.blendIn or 6.0, c.blendOut or -6.0, -1, c.flag or 48, 0.0, false, false, false)
     if speed and speed ~= 1.0 then SetEntityAnimSpeed(ped, c.dict, c.clip, speed) end
 end
 
@@ -119,10 +119,61 @@ local function softStopAll(ped)
     end
 end
 
+-- ===================== HOLD POSES (N key) =====================
+-- 0 = no pose, 1..#Cig.Poses = selected pose. Remembered between puffs AND between cigarettes.
+local POSE_KVP = 'sh_smoking:holdPose'
+local poseIndex = GetResourceKvpInt(POSE_KVP) or 0
+if not Cig.Poses or poseIndex < 0 or poseIndex > #Cig.Poses then poseIndex = 0 end
+
+local function currentPose()
+    if poseIndex > 0 and Cig.Poses then return Cig.Poses[poseIndex] end
+end
+
+local poseToken = 0
+-- plays the pose and holds it:
+--  * default: the pose clip is FROZEN on its first frame (speed 0) - everything in the upper body stops
+--  * P.idle  : a LOOPING idle clip is played instead (NOT frozen), so head / body keep moving naturally
+-- left click then plays the full clip (see posePuffCfg) and we come back here
+local function playPose(ped)
+    local P = currentPose()
+    if not P then return false end
+    local I = P.idle
+    local dict, clip = P.dict, P.clip
+    if I then dict, clip = I.dict, I.clip end
+    if not loadDict(dict) then return false end
+    if not I and not loadDict(P.dict) then return false end
+    poseToken = poseToken + 1
+    local token = poseToken
+    if I then
+        TaskPlayAnim(ped, dict, clip, 8.0, -8.0, -1, I.flag or 49, 0.0, false, false, false)
+        return true
+    end
+    TaskPlayAnim(ped, dict, clip, P.blendIn or 8.0, -8.0, -1, P.flag or 49, P.freezeAt or 0.0, false, false, false)
+    CreateThread(function()
+        local t0 = GetGameTimer()
+        while token == poseToken and GetGameTimer() - t0 < 1000
+              and not IsEntityPlayingAnim(PlayerPedId(), dict, clip, 3) do Wait(0) end
+        if token == poseToken then SetEntityAnimSpeed(PlayerPedId(), dict, clip, 0.0) end
+    end)
+    return true
+end
+
+local function stopPose(ped)
+    poseToken = poseToken + 1 -- cancels a pending freeze
+    local P = currentPose()
+    if not P then return end
+    if IsEntityPlayingAnim(ped, P.dict, P.clip, 3) then StopAnimTask(ped, P.dict, P.clip, 3.0) end
+    if P.idle and IsEntityPlayingAnim(ped, P.idle.dict, P.idle.clip, 3) then StopAnimTask(ped, P.idle.dict, P.idle.clip, 3.0) end
+end
+
+-- true when something must be played again after an action (old hold idle OR a chosen pose)
+local function wantsIdle() return Cig.UseHoldIdle or poseIndex > 0 end
+
 -- after any action: either keep the old looping hold-pose (if enabled) or blend everything out
 local function restoreIdle(s)
     local ped = PlayerPedId()
-    if Cig.UseHoldIdle and s.pos == 'hand' then playIdle(ped) else softStopAll(ped) end
+    if s.pos == 'hand' and poseIndex > 0 and playPose(ped) then return end
+    if Cig.UseHoldIdle and s.pos == 'hand' then playIdle(ped) else softStopAll(ped); stopPose(ped) end
 end
 
 -- hand puff timing from the real clip length so the arm always finishes the movement
@@ -139,6 +190,9 @@ local function syncHandTiming()
 end
 
 local function handPose()
+    -- a chosen N-pose can carry its own cigarette position, otherwise the usual rules apply
+    local P = currentPose()
+    if P and P.hold then return P.hold end
     -- with the old hold animation use the original pose, otherwise the tunable Hold pose
     if Cig.UseHoldIdle then return Config.Consumables['cigs'] end
     return Cig.Hold
@@ -149,6 +203,9 @@ local function attachProp(s, where)
     local ped = PlayerPedId()
     local p
     if where == 'mouth' then p = (s.cfg and s.cfg.mouth) or Cig.Mouth
+    elseif where == 'mouthlight' then -- the cigarette in the mouth ONLY while the lighter is used (E after a pack)
+        p = (s.cfg and (s.cfg.mouthLight or s.cfg.mouth)) or Cig.MouthLight or Cig.Mouth
+    elseif where == 'pack' then p = s.packHold -- /packfit
     else p = (s.cfg and s.cfg.hold) or handPose() end
     AttachEntityToEntity(s.prop, ped, GetPedBoneIndex(ped, p.bone),
         p.pos.x, p.pos.y, p.pos.z, p.rot.x, p.rot.y, p.rot.z,
@@ -201,6 +258,11 @@ end
 local function spawnCigarette(cfg)
     local p = (cfg and cfg.hold) or handPose()
     return createAttached((cfg and cfg.prop) or Config.Consumables['cigs'].prop, p.bone, p.pos, p.rot)
+end
+
+local function deletePack(s)
+    if s.packProp and DoesEntityExist(s.packProp) then DeleteEntity(s.packProp) end
+    s.packProp = nil
 end
 
 local function deleteLighter(s)
@@ -277,9 +339,35 @@ local function runPuffAnim(s, pcfg, speed)
     local token = s.token
     if s.pos == 'mouth' then return end -- cigarette already in the mouth: hand stays down, only smoke + bar
     if pcfg.clip then -- ONE full clip (hand -> mouth -> drag -> back down)
+        -- SEAMLESS (Poses[n].seamless = true): the pose and the puff are the SAME clip. Re-tasking it makes the arms
+        -- drop for a split second (at the start of the click and again at the end). So the clip that is already
+        -- frozen on the ped is just un-frozen (speed 1), plays through, and is frozen again on the pose frame.
+        local P = currentPose()
+        if P and P.seamless and not P.idle and not P.puff and pcfg.dict == P.dict and pcfg.clip == P.clip then
+            local ped = PlayerPedId()
+            if IsEntityPlayingAnim(ped, P.dict, P.clip, 3) then
+                poseToken = poseToken + 1 -- cancels any pending freeze from playPose
+                local at = P.freezeAt or 0.0
+                local spd = speed or 1.0
+                SetEntityAnimCurrentTime(ped, P.dict, P.clip, at)
+                SetEntityAnimSpeed(ped, P.dict, P.clip, spd)
+                CreateThread(function()
+                    Wait(math.floor(pcfg.durationMs / spd))
+                    if S ~= s or s.token ~= token then return end
+                    local pp = PlayerPedId()
+                    if IsEntityPlayingAnim(pp, P.dict, P.clip, 3) then
+                        SetEntityAnimCurrentTime(pp, P.dict, P.clip, at)
+                        SetEntityAnimSpeed(pp, P.dict, P.clip, 0.0) -- frozen on the pose frame again, no re-task
+                    else
+                        restoreIdle(s)
+                    end
+                end)
+                return
+            end
+        end
         CreateThread(function()
             playClip(PlayerPedId(), pcfg, speed)
-            Wait(math.floor(pcfg.durationMs / speed))
+            Wait(math.max(math.floor(pcfg.durationMs / speed) - (pcfg.overlapMs or 0), 0))
             if S ~= s or s.token ~= token then return end
             restoreIdle(s)
         end)
@@ -296,9 +384,37 @@ local function runPuffAnim(s, pcfg, speed)
     end)
 end
 
+-- puff clip that belongs to the chosen pose (Poses[n].puff). Timing is read from the real clip length.
+local posePuffCache = {}
+local function posePuffCfg(P)
+    local pf = P.puff or { dict = P.dict, clip = P.clip } -- default: play the pose's own clip, start to end
+    local cached = posePuffCache[P]
+    if cached then return cached end
+    local ms = pf.durationMs or 4000
+    if loadDict(pf.dict) then
+        local d = math.floor(GetAnimDuration(pf.dict, pf.clip) * 1000)
+        if d > 0 then ms = math.min(math.max(d, pf.minMs or 1500), pf.maxMs or 9000) end
+        cached = {
+            dict = pf.dict, clip = pf.clip,
+            flag = pf.flag or 50,               -- 50 = upper body + secondary + HOLD LAST FRAME (arm never drops at the end)
+            blendIn = pf.blendIn or 50.0, blendOut = pf.blendOut or -4.0, -- blendIn 50 = instant: no gap where the arm drops
+            overlapMs = pf.overlapMs or 300,    -- the pose starts blending back in this many ms BEFORE the clip ends
+            durationMs = ms,
+            smokeDelayMs = math.floor(ms * (pf.smokePct or Cig.HandPuff.smokePct or 0.5)),
+        }
+        posePuffCache[P] = cached
+        return cached
+    end
+    return Cig.HandPuff -- clip could not load: fall back to the normal puff
+end
+
 local function puffCfg(kind)
     if kind == 'fast' then return Cig.FastPuff end
-    if kind == 'hand' then return Cig.HandPuff end
+    if kind == 'hand' then
+        local P = currentPose()
+        if P then return posePuffCfg(P) end -- left click = the full pose animation
+        return Cig.HandPuff
+    end
     return Cig.NormalPuff
 end
 
@@ -456,6 +572,20 @@ function Actions.cigShow(s)
     s.pos = 'hand'
 end
 function Actions.cigMouth(s) attachProp(s, 'mouth'); s.pos = 'mouth' end
+-- cigarette PACK sequence (Config.Cigarette.Sequences.PackDraw)
+function Actions.packShow(s)
+    if s.packProp and DoesEntityExist(s.packProp) then return end
+    local pc = s.pack and Config.Consumables[s.pack]
+    if not pc then return end
+    local h = pc.hold or { bone = pc.bone, pos = pc.pos, rot = pc.rot }
+    s.packProp = createAttached(pc.prop, h.bone, h.pos, h.rot)
+end
+function Actions.packCigMouth(s)
+    if not s.prop then s.prop = spawnCigarette(s.cfg) end
+    attachProp(s, 'mouth')
+    s.pos = 'mouth'
+end
+function Actions.packHide(s) deletePack(s) end
 function Actions.cigHand(s) attachProp(s, 'hand'); s.pos = 'hand' end
 function Actions.lighterShow(s)
     if s.lighter then return end
@@ -590,7 +720,7 @@ end
 local function togglePosition(s)
     if not Cig.RealisticSequences then return togglePositionLegacy(s) end
     runSequence(s, (s.pos == 'hand') and 'MoveIn' or 'MoveOut', function()
-        if Cig.UseHoldIdle then restoreIdle(s) end
+        if wantsIdle() then restoreIdle(s) end
     end)
 end
 
@@ -599,13 +729,19 @@ local function lightCigarette(s)
     if not Cig.RealisticSequences then return lightCigaretteLegacy(s) end
     s.stage = 'lighting'
     s.token = s.token + 1
-    runSequence(s, 'Light', function(ok)
+    -- cigarette already in the mouth (it came out of a pack): the cigarette stays there, only the lighter is used
+    local LM = Cig.Sequences.LightMouth
+    local inMouth = s.pos == 'mouth' and LM and LM.enabled
+    if inMouth then attachProp(s, 'mouthlight') end -- own position for the lighting moment (/lightfit)
+    runSequence(s, inMouth and 'LightMouth' or 'Light', function(ok)
         if not ok then
             deleteLighter(s)
-            attachProp(s, 'hand')
-            s.pos, s.stage = 'hand', 'unlit'
+            local back = inMouth and 'mouth' or 'hand'
+            attachProp(s, back)
+            s.pos, s.stage = back, 'unlit'
             return
         end
+        if inMouth then attachProp(s, 'mouth') end -- lighting is over: normal mouth position again
         TriggerServerEvent('sh_smoking:server:light') -- server confirms with ...:client:lit
         CreateThread(function()
             Wait(4000) -- safety: no answer from the server -> allow trying again
@@ -692,8 +828,31 @@ local function confirmGive(s)
     end)
 end
 
+-- N: next pose (1 > 2 > ... > off). Only while nothing else is animating.
+local function cyclePose(s)
+    local list = Cig.Poses
+    if not list or #list == 0 then return end
+    local ped = PlayerPedId()
+    stopPose(ped)
+    poseIndex = poseIndex + 1
+    if poseIndex > #list then poseIndex = 0 end
+    SetResourceKvpInt(POSE_KVP, poseIndex)
+    attachProp(s, s.pos) -- cigarette follows the new pose's hold position
+    if s.pos == 'hand' then
+        if poseIndex > 0 then playPose(ped) else softStopAll(ped) end
+    end
+    local P = currentPose()
+    SendNotify(P and ('Pose: ' .. (P.label or poseIndex)) or 'Pose: off', 'primary', 1500)
+end
+
 local function handleInput(s)
     local now = GetGameTimer()
+    -- N works any time the cigarette is idle (not mid-animation, not giving)
+    if Keys.Pose and not s.giving and now >= s.busyUntil and (s.stage == 'unlit' or s.stage == 'lit')
+       and IsDisabledControlJustPressed(0, Keys.Pose) then
+        cyclePose(s)
+        return
+    end
     if s.stage == 'unlit' then
         if IsDisabledControlJustPressed(0, Keys.Light) then lightCigarette(s) end
     elseif s.stage == 'lit' then
@@ -730,6 +889,7 @@ local function startInputLoop(s)
             for i = 1, #BlockedControls do DisableControlAction(0, BlockedControls[i], true) end
             DisableControlAction(0, Keys.Position, true)
             DisableControlAction(0, Keys.Give, true)
+            if Keys.Pose then DisableControlAction(0, Keys.Pose, true) end
             if s.stage ~= 'lit' or s.giving then DisableControlAction(0, Keys.Light, true) end
             if s.giving and not s.ending then updateGive(s) end
             if s.fit and cigFitFrame then
@@ -748,10 +908,12 @@ endSession = function(thrown, silent)
     SendNUIMessage({ action = 'hide' })
     local ped = PlayerPedId()
     softStopAll(ped)
+    stopPose(ped)
     local it = Config.Consumables['cigs']
     StopAnimTask(ped, it.dict, it.anim, 3.0)
     stopFlame(s)
     deleteLighter(s)
+    deletePack(s)
     local prop = s.prop
     if prop and DoesEntityExist(prop) then
         if thrown then
@@ -946,15 +1108,34 @@ local function cigFitText(s)
     -- a cigar uses `hold` / `mouth` (inside its own item entry), the cigarette uses `Hold` / `Mouth` (inside Config.Cigarette)
     local key
     if s.cfg then key = (s.fitWhich == 'mouth') and 'mouth' or 'hold ' else key = (s.fitWhich == 'mouth') and 'Mouth' or 'Hold ' end
+    if s.fitIsPose then key = 'hold ' end -- inside the pose entry: hold = { ... }
+    if s.fitWhich == 'mouthlight' then key = s.cfg and 'mouthLight' or 'MouthLight' end
+    if s.fitPack then key = 'hold ' end -- inside the pack item entry
     return ('%s = { bone = %d, pos = vec3(%.3f, %.3f, %.3f), rot = vec3(%.1f, %.1f, %.1f) },'):format(
         key, P.bone, P.pos.x, P.pos.y, P.pos.z, P.rot.x, P.rot.y, P.rot.z)
 end
 
 local function cigFitStop(s)
+    if s.fitPack then -- /packfit: only a test prop, no smoking session
+        s.fit = nil
+        local txt = cigFitText(s)
+        print(('[packfit] paste inside Config.Consumables[\"%s\"] in shared/config.lua:\n%s'):format(s.fitPack, txt))
+        SendNotify(txt, 'success', 20000)
+        if s.prop and DoesEntityExist(s.prop) then DeleteEntity(s.prop) end
+        s.prop = nil
+        local ped = PlayerPedId()
+        if s.fitDict then StopAnimTask(ped, s.fitDict, s.fitClip, 3.0) end
+        return
+    end
     s.fit = nil
     if s.prop then attachProp(s, s.pos) end -- back to where the cigar really is (hand or mouth)
     local txt = cigFitText(s)
     local where = s.cfg and ('Config.Consumables["%s"]'):format(s.item or '?') or 'Config.Cigarette'
+    if s.fitIsPose then
+        local PP = currentPose()
+        where = ('Config.Cigarette.Poses -> the "%s" pose (add it as a field of that entry)'):format(PP and PP.label or '?')
+        s.fitIsPose = nil
+    end
     print(('[cigarfit] paste in shared/config.lua -> %s:\n%s'):format(where, txt))
     SendNotify(txt, 'success', 20000)
 end
@@ -986,10 +1167,24 @@ cigFitFrame = function(s)
         P.pos, P.rot = vec3(x, y, z), vec3(rx, ry, rz)
         attachProp(s, s.fitWhich)
     end
-    drawDebug(('FIT (%s)  -  Arrows = move   Q / E = up / down   SHIFT = fine steps'):format(s.fitWhich == 'mouth' and 'MOUTH' or 'HAND'), 0)
+    local fitName = s.fitPack and 'PACK IN HAND' or (s.fitWhich == 'mouth' and 'MOUTH' or (s.fitWhich == 'mouthlight' and 'MOUTH WHILE LIGHTING' or 'HAND'))
+    drawDebug(('FIT (%s)  -  Arrows = move   Q / E = up / down   SHIFT = fine steps'):format(fitName), 0)
     drawDebug(('ROTATE: press 1 / 2 / 3 to pick the axis, then MOUSE WHEEL   (now: %s)'):format(({ 'X', 'Y', 'Z' })[s.rotAxis]), 1)
     drawDebug('ENTER = done (prints the values in F8)', 2)
     drawDebug(cigFitText(s), 3)
+    if s.fitIsPose then
+        drawDebug('LEFT CLICK = preview the full animation (check the cigarette follows the hand)', 4)
+        if IsDisabledControlJustPressed(0, 24) and not s.fitPreview and currentPose() then
+            local pc = posePuffCfg(currentPose())
+            s.fitPreview = true
+            CreateThread(function()
+                playClip(PlayerPedId(), pc, 1.0)
+                Wait(pc.durationMs)
+                s.fitPreview = nil
+                if S == s then playPose(PlayerPedId()) end
+            end)
+        end
+    end
     if IsDisabledControlJustPressed(0, 18) or IsDisabledControlJustPressed(0, 201) then cigFitStop(s) end
 end
 
@@ -1014,6 +1209,90 @@ RegisterCommand('cigarfit', function(_, args)
     attachProp(s, s.fitWhich) -- show it in the hand / in the mouth while fitting
     SendNotify('Fit: keys are shown on the screen. ENTER = done.', 'primary', 5000)
 end, false) -- false on purpose: client commands marked restricted (true) are blocked by FiveM for normal players
+
+-- /lightfit -> fit the cigarette in the mouth ONLY for the moment the lighter is used.
+-- 1) use a pack (the cigarette is in your mouth, not lit yet)  2) type /lightfit  3) arrows / Q / E / 1 2 3 + wheel  4) ENTER
+-- Paste the printed  MouthLight = { ... }  inside Config.Cigarette (a cigar: mouthLight = { ... } inside its item).
+-- The normal mouth position (/cigarfit mouth) is not touched.
+RegisterCommand('lightfit', function()
+    local s = S
+    if not s then return SendNotify('Use a pack first: the cigarette must be in your mouth (not lit), then type /lightfit', 'error', 5000) end
+    if s.fit then return cigFitStop(s) end
+    if not s.prop or s.pos ~= 'mouth' or s.stage ~= 'unlit' or s.ending or GetGameTimer() < s.busyUntil then
+        return SendNotify('Wait until the cigarette is in your mouth and NOT lit yet, then try again', 'error', 4000)
+    end
+    local base = (s.cfg and (s.cfg.mouthLight or s.cfg.mouth)) or Cig.MouthLight or Cig.Mouth
+    local P = { bone = base.bone, pos = base.pos, rot = base.rot } -- its OWN copy, the normal mouth position stays as it is
+    if s.cfg then s.cfg.mouthLight = P else Cig.MouthLight = P end
+    s.fitWhich, s.fitPose, s.fit = 'mouthlight', P, true
+    attachProp(s, 'mouthlight')
+    SendNotify('Fitting the cigarette in the mouth for the LIGHTING moment. ENTER = done, then press E to see it.', 'primary', 6000)
+end, false)
+
+-- /packfit [item] [phase] -> fit the PACK in the hand (a test pack in your hand, you do not need to smoke).
+-- The hand is frozen where it is when the pack is at the mouth (phase 0.25, change it: /packfit marlboro 0.2).
+-- Arrows = move   Q / E = up / down   1 / 2 / 3 + MOUSE WHEEL = rotate   SHIFT = fine   ENTER = done (values printed in F8)
+-- A prop can NOT be scaled in GTA, so bigger / smaller = move it closer / further or change `prop` (another pack model).
+local PackFit
+RegisterCommand('packfit', function(_, args)
+    if PackFit then return cigFitStop(PackFit) end
+    if S then return SendNotify('Finish smoking first, then type /packfit', 'error', 4000) end
+    local item = args[1] or 'marlboro'
+    local pc = Config.Consumables[item]
+    if not (pc and pc.prop and pc.returnItem and pc.returned == 'cigs') then
+        return SendNotify(('"%s" is not a pack item'):format(item), 'error', 4000)
+    end
+    local ped = PlayerPedId()
+    local PD = Cig.Sequences and Cig.Sequences.PackDraw
+    requestModel(pc.prop)
+    local ent = spawnProp({ prop = pc.prop })
+    if not ent then return SendNotify('The pack model could not load', 'error', 4000) end
+    if PD then
+        loadDict(PD.dict)
+        TaskPlayAnim(ped, PD.dict, PD.clip, 6.0, -6.0, -1, 48, tonumber(args[2]) or 0.25, false, false, false)
+        local t0 = GetGameTimer()
+        while not IsEntityPlayingAnim(ped, PD.dict, PD.clip, 3) and GetGameTimer() - t0 < 800 do Wait(0) end
+        SetEntityAnimSpeed(ped, PD.dict, PD.clip, 0.0) -- freeze the hand where the pack is at the mouth
+    end
+    -- the pack gets its OWN `hold` (the live pack animation uses it at once)
+    pc.hold = pc.hold or { bone = pc.bone, pos = pc.pos, rot = pc.rot }
+    pc.hold = { bone = pc.hold.bone, pos = pc.hold.pos, rot = pc.hold.rot }
+    PackFit = { prop = ent, packHold = pc.hold, fitPose = pc.hold, fitWhich = 'pack', fitPack = item, fit = true,
+                fitDict = PD and PD.dict, fitClip = PD and PD.clip }
+    attachProp(PackFit, 'pack')
+    SendNotify('Fitting the pack. Keys are on the screen, ENTER = done.', 'primary', 5000)
+    CreateThread(function()
+        while PackFit and PackFit.fit do
+            cigFitFrame(PackFit)
+            Wait(0)
+        end
+        PackFit = nil
+    end)
+end, false)
+
+-- /cigmove -> move the cigarette in the hand of the CURRENT POSE (N) until it is perfect.
+-- Only that pose changes (its own `hold`), the other poses and the default Hold stay untouched.
+RegisterCommand('cigmove', function()
+    local s = S
+    if not s then
+        return SendNotify('Use a cigarette first, wait until it is in your hand, press N to pick the pose, then type /cigmove', 'error', 6000)
+    end
+    if s.fit then return cigFitStop(s) end
+    local P = currentPose()
+    if not P then return SendNotify('Press N to pick a pose first, then /cigmove', 'error', 4000) end
+    if s.cfg then return SendNotify('/cigmove is for cigarettes (cigars use /cigarfit)', 'error', 4000) end
+    if not s.prop or s.stage == 'drawing' or s.ending or s.pos ~= 'hand' or GetGameTimer() < s.busyUntil then
+        return SendNotify('Wait until the cigarette is in your hand (not animating), then try again', 'error', 4000)
+    end
+    -- the pose gets its OWN copy of the hold position (never edits the shared default)
+    if not P.hold then
+        local d = Cig.Hold
+        P.hold = { bone = d.bone, pos = d.pos, rot = d.rot }
+    end
+    s.fitWhich, s.fitPose, s.fitIsPose, s.fit = 'hand', P.hold, true, true
+    attachProp(s, 'hand')
+    SendNotify(('Moving the cigarette for pose "%s". Keys are on the screen, ENTER = done.'):format(P.label or '?'), 'primary', 6000)
+end, false)
 end -- Config.DevTools
 
 -- another player's lighter flame (their lighter prop is networked, so we can put the particle on it)
@@ -1024,7 +1303,7 @@ end)
 
 RegisterNetEvent('sh_smoking:client:sessionDenied', function() pending = false end)
 
-local function beginSession(lit, remaining, gift, item)
+local function beginSession(lit, remaining, gift, item, pack)
     pending = false
     -- a cigar item: its own prop + hand/mouth positions (everything else works like the cigarette)
     local cfg = item and item ~= 'cigs' and Config.Consumables[item] or nil
@@ -1037,38 +1316,61 @@ local function beginSession(lit, remaining, gift, item)
     if Cig.Cough and Cig.Cough.enabled then loadDict(Cig.Cough.dict) end
 
     local D = Cig.Sequences and Cig.Sequences.Draw
-    local useDraw = Cig.RealisticSequences and (not lit) and (not gift) and D and D.enabled
+    local PD = Cig.Sequences and Cig.Sequences.PackDraw
+    -- a cigarette pack: pack out of the pocket, one cigarette into the mouth, pack back into the pocket
+    local usePack = Cig.RealisticSequences and pack and (not lit) and (not gift) and PD and PD.enabled and Config.Consumables[pack] and true
+    -- a cigar: out of the pocket, straight into the mouth, then it waits there until you press E (lighter)
+    local CD = Cig.Sequences and Cig.Sequences.CigarDraw
+    local useCigar = Cig.RealisticSequences and cfg and cfg.cigar and (not pack) and (not lit) and (not gift) and CD and CD.enabled and true
+    local useDraw = Cig.RealisticSequences and (not lit) and (not gift) and D and D.enabled and not usePack and not useCigar
     if Cig.RealisticSequences then
         -- everything the sequences need is loaded BEFORE they start, so nothing waits (= nothing snaps) mid-animation
         requestModel((cfg and cfg.prop) or Config.Consumables['cigs'].prop)
         requestModel(Cig.Lighter.model)
+        if usePack then loadDict(PD.dict); requestModel(Config.Consumables[pack].prop) end
+        if useCigar then loadDict(CD.dict) end
         if useDraw then loadDict(D.dict) end
         loadDict(Cig.Sequences.Light.dict or Cig.HandPuff.dict)
     end
 
     local prop
-    if not useDraw then -- already in the hand (gift / draw disabled / old behaviour)
+    if not (useDraw or usePack or useCigar) then -- already in the hand (gift / draw disabled / old behaviour)
         prop = spawnProp(cfg)
         if not prop then
             TriggerServerEvent('sh_smoking:server:end')
             return SendNotify(Config.Language.Notifications.PropFailed, 'error', 3000)
         end
     end
-    local s = { stage = useDraw and 'drawing' or (lit and 'lit' or 'unlit'), pos = 'hand', remaining = remaining,
-                prop = prop, busyUntil = 0, token = 0, lastFast = 0, ending = false, item = item or 'cigs', cfg = cfg }
+    local s = { stage = (useDraw or usePack or useCigar) and 'drawing' or (lit and 'lit' or 'unlit'), pos = 'hand', remaining = remaining,
+                prop = prop, busyUntil = 0, token = 0, lastFast = 0, ending = false, item = item or 'cigs', cfg = cfg, pack = pack }
     S = s
     if prop then attachProp(s, 'hand') end
     SendNUIMessage({ action = 'show', keys = Cig.Labels, title = cfg and 'CIGAR' or nil })
     uiUpdate(s)
     startInputLoop(s)
-    if useDraw then
+    if usePack then
+        runSequence(s, 'PackDraw', function()
+            deletePack(s)
+            if not s.prop then s.prop = spawnCigarette(s.cfg) end -- safety if the clip could not play
+            attachProp(s, 'mouth') -- the cigarette STAYS in the mouth, E lights it
+            s.pos, s.stage = 'mouth', 'unlit'
+            uiUpdate(s)
+        end)
+    elseif useCigar then
+        runSequence(s, 'CigarDraw', function()
+            if not s.prop then s.prop = spawnCigarette(s.cfg) end -- safety if the clip could not play
+            attachProp(s, 'mouth') -- the cigar STAYS in the mouth, E lights it
+            s.pos, s.stage = 'mouth', 'unlit'
+            uiUpdate(s)
+        end)
+    elseif useDraw then
         -- take the cigarette out of the back pocket: it only appears in the hand when the hand gets there
         runSequence(s, 'Draw', function()
             if not s.prop then s.prop = spawnCigarette(s.cfg) end -- safety if the clip could not play
             attachProp(s, 'hand')
             s.stage = 'unlit'
             uiUpdate(s)
-            if Cig.UseHoldIdle then restoreIdle(s) end
+            if wantsIdle() then restoreIdle(s) end
         end)
     elseif gift and loadDict(Cig.Give.dict) then -- receiving animation
         s.busyUntil = GetGameTimer() + Cig.Give.animMs
@@ -1078,7 +1380,7 @@ local function beginSession(lit, remaining, gift, item)
     end
 end
 
-RegisterNetEvent('sh_smoking:client:sessionStarted', function(item) beginSession(false, 100.0, false, item) end)
+RegisterNetEvent('sh_smoking:client:sessionStarted', function(item, pack) beginSession(false, 100.0, false, item, pack) end)
 
 -- someone gave us their lit cigarette
 RegisterNetEvent('sh_smoking:client:received', function(remaining, item)
@@ -1486,7 +1788,8 @@ RegisterNetEvent('sh_smoking:client:UseItem', function(itemName)
         TriggerServerEvent('sh_smoking:server:vapeBegin')
         return
     end
-    if itemName == 'cigs' or item.cigar then -- manual cigarette system (cigars use it too)
+    local isPack = Cig.PackMode and item.returnItem and item.returned == 'cigs' -- a pack = one cigarette out of the pack
+    if itemName == 'cigs' or item.cigar or isPack then -- manual cigarette system (cigars and packs use it too)
         if busy or S or V or pending then
             return SendNotify(Config.Language.Notifications.Busy, 'error', 2500)
         end

@@ -128,6 +128,51 @@ local function hasItem(Player, name)
     return Player and Player.Functions.GetItemByName(name) ~= nil
 end
 
+-- Takes ONE cigarette out of a pack item. The pack item keeps the number of cigarettes left in its metadata (cigs).
+-- Returns how many cigarettes are left in that pack (0 = the pack was removed), or nil when the player has no pack.
+local function packDesc(n) return ('Cigarettes left: %d'):format(n) end
+local function takeFromPack(src, packItem)
+    local pk = Config.Consumables[packItem]
+    local size = (pk and pk.amountReturned) or 20
+    if InvType == 'ox' then
+        local slots = exports.ox_inventory:Search(src, 'slots', packItem)
+        if not slots or #slots == 0 then return nil end
+        local best, bestLeft
+        for _, sl in ipairs(slots) do -- use the pack that is already opened (fewest cigarettes left) first
+            local left = (sl.metadata and tonumber(sl.metadata.cigs)) or size
+            if not bestLeft or left < bestLeft then best, bestLeft = sl, left end
+        end
+        local left = bestLeft - 1
+        local meta = {}
+        for k, v in pairs(best.metadata or {}) do meta[k] = v end
+        meta.cigs, meta.description = left, packDesc(left)
+        if left <= 0 then
+            if not exports.ox_inventory:RemoveItem(src, packItem, 1, best.metadata, best.slot) then return nil end
+        elseif (best.count or 1) > 1 then -- a stack of full packs: split one off
+            if not exports.ox_inventory:RemoveItem(src, packItem, 1, best.metadata, best.slot) then return nil end
+            exports.ox_inventory:AddItem(src, packItem, 1, meta)
+        else
+            exports.ox_inventory:SetMetadata(src, best.slot, meta)
+        end
+        return left
+    else -- qb-inventory (the pack items must be unique = true so they keep their own count, see items/qb_core.lua)
+        local Player = QBCore.Functions.GetPlayer(src)
+        if not Player then return nil end
+        local best, bestLeft
+        for _, it in pairs(Player.PlayerData.items or {}) do
+            if it and it.name == packItem then
+                local left = (it.info and tonumber(it.info.cigs)) or size
+                if not bestLeft or left < bestLeft then best, bestLeft = it, left end
+            end
+        end
+        if not best then return nil end
+        local left = bestLeft - 1
+        if not Player.Functions.RemoveItem(packItem, 1, best.slot) then return nil end
+        if left > 0 then Player.Functions.AddItem(packItem, 1, false, { cigs = left, description = packDesc(left) }) end
+        return left
+    end
+end
+
 local function broadcastSmoke(src, kind, speed, delay)
     local ped = GetPlayerPed(src)
     if ped == 0 then return end
@@ -166,16 +211,23 @@ RegisterNetEvent('sh_smoking:server:begin', function(itemName)
     if not Player or Sessions[src] or VapeSessions[src] then
         return TriggerClientEvent('sh_smoking:client:sessionDenied', src)
     end
-    -- 'cigs' (cigarette) or one of the cigar items (Config.Consumables[...].cigar = true)
+    -- 'cigs' (cigarette), one of the cigar items (Config.Consumables[...].cigar = true) or a cigarette PACK (Cigarette.PackMode)
     local item = 'cigs'
+    local pack
     local cc = type(itemName) == 'string' and Config.Consumables[itemName]
     if cc and cc.cigar then item = itemName end
-    if not hasItem(Player, item) then
+    if cc and Cig.PackMode and cc.returnItem and cc.returned == 'cigs' then pack = itemName end
+    if pack then
+        if not hasItem(Player, pack) then
+            SendNotify(src, Config.Language.Notifications.NoPack, 'error', 3000)
+            return TriggerClientEvent('sh_smoking:client:sessionDenied', src)
+        end
+    elseif not hasItem(Player, item) then
         SendNotify(src, item == 'cigs' and Config.Language.Notifications.NoCig or Config.Language.Notifications.NoCigar, 'error', 3000)
         return TriggerClientEvent('sh_smoking:client:sessionDenied', src)
     end
-    Sessions[src] = { lit = false, remaining = 100.0, lastPuff = 0, item = item }
-    TriggerClientEvent('sh_smoking:client:sessionStarted', src, item)
+    Sessions[src] = { lit = false, remaining = 100.0, lastPuff = 0, item = item, pack = pack }
+    TriggerClientEvent('sh_smoking:client:sessionStarted', src, item, pack)
 end)
 
 -- Lighting: consumes the cigarette ITEM once, but none of its remaining amount.
@@ -191,12 +243,24 @@ RegisterNetEvent('sh_smoking:server:light', function()
         SendNotify(src, 'You need a ' .. ic.requiredLabel .. ' to use this!', 'error', 5000)
         return TriggerClientEvent('sh_smoking:client:lightDenied', src)
     end
-    if not hasItem(Player, item) then
-        Sessions[src] = nil
-        SendNotify(src, item == 'cigs' and Config.Language.Notifications.NoCig or Config.Language.Notifications.NoCigar, 'error', 3000)
-        return TriggerClientEvent('sh_smoking:client:forceEnd', src)
+    if s.pack then
+        -- the cigarette comes out of the pack when it is lit
+        local left = hasItem(Player, s.pack) and takeFromPack(src, s.pack) or nil
+        if not left then
+            Sessions[src] = nil
+            SendNotify(src, Config.Language.Notifications.NoPack, 'error', 3000)
+            return TriggerClientEvent('sh_smoking:client:forceEnd', src)
+        end
+        local N = Config.Language.Notifications
+        SendNotify(src, left > 0 and N.PackLeft:format(left) or N.PackEmpty, 'primary', 3000)
+    else
+        if not hasItem(Player, item) then
+            Sessions[src] = nil
+            SendNotify(src, item == 'cigs' and Config.Language.Notifications.NoCig or Config.Language.Notifications.NoCigar, 'error', 3000)
+            return TriggerClientEvent('sh_smoking:client:forceEnd', src)
+        end
+        removeItem(src, item, 1)
     end
-    removeItem(src, item, 1)
     s.lit = true
     s.remaining = 100.0
     TriggerClientEvent('sh_smoking:client:lit', src)

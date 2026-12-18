@@ -5,7 +5,7 @@ lua54 'yes'
 name 'sh_smoking'
 author 'Shararah Scripts'
 description 'SH Smoking & Vaping System for QBCore / Qbox'
-version '1.1.0'
+version '1.1.1'
 
 ui_page 'web/index.html'
 

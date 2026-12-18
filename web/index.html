@@ -48,7 +48,8 @@ window.addEventListener('message',e=>{
     nameEl.textContent=d.title||'CIGARETTE';
     if(d.hints){keys.innerHTML=d.hints.map(h=>`<span><kbd>${h.key}</kbd>${h.label}</span>`).join('');panel.style.display='block';return;}
     keys.innerHTML=`<span><kbd>${k.Light}</kbd>Light</span>`+
-      `<span><kbd>${k.Fast}</kbd>Puff</span><span><kbd>${k.Position}</kbd>Hand / Mouth</span><span><kbd>${k.Give}</kbd>Give</span><span><kbd>${k.Throw}</kbd>Put out</span>`;
+      `<span><kbd>${k.Fast}</kbd>Puff</span><span><kbd>${k.Position}</kbd>Hand / Mouth</span><span><kbd>${k.Give}</kbd>Give</span><span><kbd>${k.Throw}</kbd>Put out</span>`+
+      (k.Pose?`<span><kbd>${k.Pose}</kbd>Pose</span>`:'');
     panel.style.display='block';
   }
   if(d.action==='update'){

@@ -67,7 +67,7 @@ Config.InteractionLocations = {
 
 -- true = the fitting command /cigarfit exists. Set it to false when you are done fitting: the command is then NOT registered at all
 -- (it does not show in the chat command list). Restart the resource after changing it.
-Config.DevTools = false
+Config.DevTools = true
 
 Config.Consumables = {
     --<<!! IMPORTANT NOTES !!>>--
@@ -103,6 +103,7 @@ Config.Consumables = {
         anim = 'base_female',
         flags = 49,
         prop = 'v_ret_ml_cigs',
+        hold = { bone = 57005, pos = vec3(0.115, 0.012, -0.030), rot = vec3(-63.0, 38.0, -2.0) }, -- pack in hand during PackDraw, fitted in game with /packfit
         bone = 57005,
         pos = vec3(0.14, 0.01, -0.03),
         rot = vec3(2.0, 68.0, -32.0),
@@ -122,6 +123,7 @@ Config.Consumables = {
         anim = 'base_female',
         flags = 49,
         prop = 'v_ret_ml_cigs3',
+        hold = { bone = 57005, pos = vec3(0.115, 0.012, -0.030), rot = vec3(-63.0, 38.0, -2.0) }, -- pack in hand during PackDraw, fitted in game with /packfit
         bone = 57005,
         pos = vec3(0.14, 0.01, -0.03),
         rot = vec3(2.0, 68.0, -32.0),
@@ -141,6 +143,7 @@ Config.Consumables = {
         anim = 'base_female',
         flags = 49,
         prop = 'p_cigar_pack_02_s',
+        hold = { bone = 57005, pos = vec3(0.115, 0.012, -0.030), rot = vec3(-63.0, 38.0, -2.0) }, -- pack in hand during PackDraw, fitted in game with /packfit
         bone = 57005,
         pos = vec3(0.14, 0.01, -0.03),
         rot = vec3(2.0, 68.0, -32.0),
@@ -160,6 +163,7 @@ Config.Consumables = {
         anim = 'base_female',
         flags = 49,
         prop = 'p_cigar_pack_02_s',
+        hold = { bone = 57005, pos = vec3(0.115, 0.012, -0.030), rot = vec3(-63.0, 38.0, -2.0) }, -- pack in hand during PackDraw, fitted in game with /packfit
         bone = 57005,
         pos = vec3(0.14, 0.01, -0.03),
         rot = vec3(2.0, 68.0, -32.0),
@@ -211,6 +215,7 @@ Config.Consumables = {
         --   /cigpose hand x y z rx ry rz     /cigpose mouth x y z rx ry rz     (or /cignudge), then /cigsave prints the numbers.
         hold  = { bone = 64096, pos = vec3(-0.005, 0.030, -0.010), rot = vec3(-10.0, 0.0, 250.0) }, -- fitted in game with /cigarfit
         mouth = { bone = 47419, pos = vec3(0.010, 0.000, 0.011), rot = vec3(50.0, 0.0, -80.0) }, -- fitted in game with /cigarfit
+        mouthLight = { bone = 47419, pos = vec3(-0.001, 0.005, 0.010), rot = vec3(70.0, 105.0, -120.0) }, -- cigar in the mouth while the lighter is used, fitted with /cigarfit
     },
     ["padron"] = {
         cigar = true,        -- a single cigar: works exactly like the cigarette (E = light, puffs, R, give ...)
@@ -235,6 +240,7 @@ Config.Consumables = {
         --   /cigpose hand x y z rx ry rz     /cigpose mouth x y z rx ry rz     (or /cignudge), then /cigsave prints the numbers.
         hold  = { bone = 64096, pos = vec3(-0.004, 0.031, -0.010), rot = vec3(0.0, 0.0, 250.0) }, -- fitted in game with /cigarfit
         mouth = { bone = 47419, pos = vec3(0.010, 0.003, 0.007), rot = vec3(50.0, 0.0, -80.0) }, -- fitted in game with /cigarfit
+        mouthLight = { bone = 47419, pos = vec3(-0.001, 0.005, 0.010), rot = vec3(70.0, 105.0, -120.0) }, -- cigar in the mouth while the lighter is used, fitted with /cigarfit
     },
 
     ["vape"] = {
@@ -273,14 +279,58 @@ Config.Cigarette = {
         Fast     = 24,  -- Left click
         Throw    = 73,  -- X  (put out / throw away the cigarette)
         Give     = 47,  -- G  (give the lit cigarette to the nearest player, E confirms)
+        Pose     = 306, -- N  (cycle the cigarette hold pose: pose 1 > pose 2 > ... > off)
     },
 
     -- Text shown in the on-screen hint panel (change if you change Keys above)
-    Labels = { Light = 'E', Position = 'R', Fast = 'Left Click', Throw = 'X', Give = 'G' },
+    Labels = { Light = 'E', Position = 'R', Fast = 'Left Click', Throw = 'X', Give = 'G', Pose = 'N' },
+
+    -- ===================== CIGARETTE PACKS =====================
+    -- true  = a pack is NOT opened into 20 loose cigarettes any more. The pack stays ONE item that remembers how many
+    --         cigarettes are left (20 = Config.Consumables[pack].amountReturned). Use the pack: the player takes it out of
+    --         the pocket, brings it to the mouth, ONE cigarette goes into the mouth, the pack goes back into the pocket.
+    --         The cigarette stays in the mouth, press E to light it (needs a lighter). The cigarette is taken out of the
+    --         pack when it is LIT (put it away before lighting = nothing is lost). The empty pack disappears.
+    -- false = the old behaviour (10 second progress bar, the pack turns into 20 loose 'cigs' items)
+    PackMode = true,
 
     -- false = the player does NOTHING while holding the cigarette (it just sits in the hand).
     -- true  = old looping "holding a cigarette" pose from Config.Consumables['cigs'].
     UseHoldIdle = false,
+
+    -- ===================== HOLD POSES (press N while smoking) =====================
+    -- N cycles through these poses, and after the last one it goes back to "no pose".
+    -- The chosen pose is REMEMBERED (saved per player on their PC): the next cigarette starts in it too.
+    --
+    -- HOW IT WORKS: the pose is the FIRST FRAME of the animation, frozen. Nothing moves while you hold it.
+    -- LEFT CLICK plays the FULL animation (hand to mouth, drag, smoke, back down), then it freezes on
+    -- the first frame again. So pick a clip that is a complete smoking movement.
+    --
+    -- dict / clip : the animation (frozen on its first frame / played in full on left click)
+    -- freezeAt    : OPTIONAL 0.0 - 1.0, which frame of the clip to freeze on (default 0.0 = first frame)
+    -- puff        : OPTIONAL separate clip for left click ({ dict, clip, smokePct }). Normally leave it out
+    --               so the pose clip itself plays. smokePct = when the smoke comes out (0..1 of the clip).
+    --               Smoothing knobs inside puff = { ... } (only if you see the arm drop at the start / end):
+    --               blendIn / blendOut (default 50.0 = instant / -4.0; a SMALL blendIn makes the arm drop, keep it high), overlapMs (default 300, how early
+    --               the pose takes over again), flag (default 50 = hold the last frame instead of dropping).
+    -- idle        : OPTIONAL looping clip ({ dict, clip }) played INSTEAD of the frozen frame. The pose is then not
+    --               frozen: head and body keep moving naturally (a small idle loop), and left click still plays
+    --               the full clip. Example: idle = { dict = 'amb@world_human_smoking@male@male_b@base', clip = 'base' }
+    --               (the cigarette position may need a new /cigmove fit with it)
+    -- seamless    : OPTIONAL true = use when the pose and the left-click clip are the SAME clip (no puff / idle). The frozen clip is
+    --               just un-frozen and frozen again instead of being re-played, so the arms never flash down at the start / end.
+    -- hold        : OPTIONAL cigarette position in the hand for THIS pose (same format as Hold below).
+    --               Tune it with /cigmove while the pose is active (arrows / Q / E / mouse wheel), then paste it here.
+    Poses = {
+        { label = 'Relaxed', dict = 'amb@world_human_smoking@male@male_b@idle_a', clip = 'idle_a', flag = 49,
+          hold = { bone = 64096, pos = vec3(0.023, 0.016, 0.021), rot = vec3(55.0, 75.0, 170.0) } }, -- fitted with /cigmove
+        { label = 'Casual',  dict = 'amb@world_human_aa_smoke@male@idle_a',       clip = 'idle_a', flag = 49 },
+        { label = 'Elegant', dict = 'amb@world_human_smoking@female@idle_a',      clip = 'idle_a', flag = 49,
+          seamless = true }, -- no hand-drop flash on left click / at the end (see the seamless note above)
+        -- add your own:
+        -- { label = 'My pose', dict = 'your@dict', clip = 'your_clip', flag = 49, freezeAt = 0.0,
+        --   hold = { bone = 64096, pos = vec3(0.0, 0.014, -0.01), rot = vec3(0.0, 0.0, 70.0) } },
+    },
 
     ServerMinPuffInterval = 120, -- ms, server-side anti-spam between two puffs
     FinishDelayMs = 1800,        -- ms the last puff's animation/smoke is allowed to finish
@@ -347,6 +397,48 @@ Config.Cigarette = {
         { act = 'cigHand',     hand = 'cig',     target = 'mouth',         within = 0.14, at = 0.70, latest = 0.90 },
     },
 },
+        -- USE A PACK (Cigarette.PackMode): pack out of the pocket -> up to the mouth -> ONE cigarette into the mouth
+        -- -> the pack goes back into the pocket. The cigarette stays in the mouth.
+        --   packShow = the pack appears in the hand,  packCigMouth = the cigarette appears in the mouth,  packHide = the pack is put away
+        -- Where the pack sits in the hand = bone / pos / rot of the pack in Config.Consumables (or add  hold = { bone, pos, rot }  there).
+        -- Too early / too late?  change at / latest / within. Watch it live with  /cigseq  (debug) and measure with  /cigscan PackDraw
+        PackDraw = {
+            enabled = true,
+            dict = 'amb@world_human_smoking@male@male_a@enter', clip = 'enter', flag = 48,
+            from = 0.0, to = 0.45, rate = 0.9, finishHoldMs = 0, -- 0 = the animation STOPS the moment the pack is back in the pocket (no lighter movement)
+            -- slower until the cigarette is in the mouth (event 2), so you SEE it
+            slowRate = 0.6, slowUntilEvent = 2, slowTailMs = 300,
+            events = {
+                { act = 'packShow',     hand = 'cig', target = 'pocketCig',     within = 0.15, at = 0.0,  latest = 0.20 },
+                { act = 'packCigMouth', hand = 'cig', target = 'mouth',         within = 0.14, at = 0.18, latest = 0.45 },
+                { act = 'packHide',     hand = 'cig', target = 'pocketLighter', zOnly = true, within = 0.20, at = 0.22, latest = 0.34 }, -- hand comes down to the pocket = pack is put away and the animation STOPS
+            },
+        },
+        -- USE A CIGAR: cigar out of the pocket -> up to the mouth (it goes into the mouth) -> the animation is released and the
+        -- arm comes down (it does NOT go back to the pocket). The cigar stays in the mouth, E lights it (the LightMouth sequence below). Same timing idea as PackDraw.
+        CigarDraw = {
+            enabled = true,
+            dict = 'amb@world_human_smoking@male@male_a@enter', clip = 'enter', flag = 48,
+            -- nothing to put back (unlike the pack): the clip is released shortly after the cigar is in the mouth, the arm just comes down
+            from = 0.0, to = 0.40, rate = 0.9, finishHoldMs = 250, -- raise finishHoldMs if the arm leaves too early, lower it if it goes down too far
+            slowRate = 0.6, slowUntilEvent = 2, slowTailMs = 300,
+            events = {
+                { act = 'cigShow',  hand = 'cig', target = 'pocketCig', within = 0.15, at = 0.0,  latest = 0.20 },
+                { act = 'cigMouth', hand = 'cig', target = 'mouth',     within = 0.14, at = 0.18, latest = 0.40 },
+            },
+        },
+        -- E with the cigarette ALREADY in the mouth (after using a pack): lighter out of the pocket -> flame -> lighter away.
+        -- The cigarette stays in the mouth the whole time.
+        LightMouth = {
+            enabled = true,
+            dict = 'amb@world_human_smoking@male@male_a@enter', clip = 'enter', flag = 48,
+            from = 0.26, to = 1.0, rate = 0.85, finishHoldMs = 500,
+            events = {
+                { act = 'lighterShow', hand = 'lighter', target = 'pocketLighter', zOnly = true, within = 0.30, at = 0.0,  latest = 0.40 },
+                { act = 'flameOn',     hand = 'lighter', target = 'mouth',         within = 0.35, at = 0.38, latest = 0.55 },
+                { act = 'lighterHide', hand = 'lighter', target = 'mouth',         within = 0.20, at = 0.55, latest = 0.70 },
+            },
+        },
         -- R: hand -> mouth. The hand goes up, the cigarette is attached when the hand is AT the mouth, hand lowers.
         -- (no dict/clip = uses the HandPuff clip)
         MoveIn = {
@@ -399,6 +491,11 @@ Config.Cigarette = {
     -- swapMs = moment the cigarette is re-attached, totalMs = when the arm animation is stopped.
     -- Change them live with /cigtime move swapMs totalMs
     Move = { flag = 48, swapMs = 1100, totalMs = 1800 },
+
+    -- Where the cigarette sits in the mouth ONLY while the lighter is used (E after a pack). Not set = the normal Mouth below.
+    -- Fit it in game with /lightfit, then paste the printed line here:  MouthLight = { bone = 47419, pos = vec3(..), rot = vec3(..) },
+
+    MouthLight = { bone = 47419, pos = vec3(0.007, 0.004, 0.004), rot = vec3(85.0, 85.0, 50.0) }, -- fitted in game with /lightfit
 
     -- Where the cigarette sits when it is in the mouth
     Mouth = { bone = 47419, pos = vec3(0.015, 0.003, 0.004), rot = vec3(60.0, 0.0, 95.0) }, -- fitted in game with /cigarfit
@@ -549,6 +646,9 @@ Config.Language = {
         ThrownAway = 'You put out your cigarette.',
         NoCig = 'You do not have a cigarette!',
         NoCigar = 'You do not have this cigar!',
+        NoPack = 'You do not have a cigarette pack!',
+        PackLeft = '%d cigarettes left in the pack.',
+        PackEmpty = 'That was the last cigarette. The pack is empty.',
         PropFailed = 'Could not take out the cigarette.',
         GiveNoOne = 'No one is close enough.',
         GiveBusy = 'You cannot give it to that person right now.',
